@@ -962,3 +962,19 @@ body .workspace .view-content .page .annotationLayer {
   box-shadow: var(--pbt-shadow-xs);
 }
 
+/* ==================== System status bar visibility ==================== */
+/* Applies to Obsidian's main-window .status-bar on desktop and mobile.
+   !important ensures the hide/show choice still wins when other plugins or the app
+   write inline styles (e.g. display / margin-bottom on mobile). */
+body.pbt-hide-status-bar .status-bar {
+  display: none !important;
+}
+
+body.pbt-show-status-bar:not(.is-screenshotting) .status-bar {
+  display: flex !important;
+}
+
+body.pbt-show-status-bar.is-mobile .status-bar,
+body.pbt-show-status-bar .is-mobile .status-bar {
+  margin-bottom: var(--pbt-mobile-nav-height, 0px) !important;
+}

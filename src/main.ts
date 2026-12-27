@@ -1,4 +1,4 @@
-import { Plugin, ItemView, WorkspaceLeaf, Setting, PluginSettingTab, App, Modal, SettingDefinition, SliderComponent, ColorComponent } from 'obsidian';
+import { Plugin, ItemView, WorkspaceLeaf, Setting, PluginSettingTab, App, Modal, SettingDefinition, SliderComponent, ColorComponent, Platform } from 'obsidian';
 
 // ============ Types ============
 
@@ -13,16 +13,25 @@ interface PDFTemplate {
   patternOpacity: number;
 }
 
+/** Visibility of Obsidian's main-window status bar: 'default' follows the app (visible on desktop, hidden on mobile), 'show' forces it visible, 'hide' forces it hidden. */
+type SystemStatusBarMode = 'default' | 'show' | 'hide';
+
 interface PDFBackgroundTintSettings {
   enabled: boolean;
   activePreset: string;
   customTemplates: PDFTemplate[];
+  /** Whether to show the "PDF Tint: …" status bar badge (hidden by default). */
+  showStatus: boolean;
+  /** Whether to show Obsidian's system status bar on the main window (desktop and mobile). */
+  systemStatusBar: SystemStatusBarMode;
 }
 
 const DEFAULT_SETTINGS: PDFBackgroundTintSettings = {
   enabled: true,
   activePreset: 'none',
   customTemplates: [],
+  showStatus: false,
+  systemStatusBar: 'default',
 };
 
 const PRESETS: Record<string, { name: string; color: string; dark?: boolean }> = {
@@ -48,6 +57,9 @@ const PATTERN_OPTIONS: Record<string, { name: string; icon: string }> = {
 
 const VIEW_TYPE = 'fleurpdf-tint-view';
 const CUSTOM_PREFIX = 'custom-';
+const HIDE_SYSTEM_STATUS_BAR_CLASS = 'pbt-hide-status-bar';
+const SHOW_SYSTEM_STATUS_BAR_CLASS = 'pbt-show-status-bar';
+const MOBILE_NAV_HEIGHT_VAR = '--pbt-mobile-nav-height';
 
 function makeDefaultTemplate(): PDFTemplate {
   return {
@@ -66,15 +78,19 @@ function makeDefaultTemplate(): PDFTemplate {
 
 export default class FleurPdfTintPlugin extends Plugin {
   settings: PDFBackgroundTintSettings = DEFAULT_SETTINGS;
-  statusBarItem: HTMLElement;
+  statusBarItem: HTMLElement | null = null;
+  private statusBarObserver: MutationObserver | null = null;
+  private statusBarObserveTimer: number | null = null;
+  private isUnloaded = false;
   private isDragging = false;
-  private currentPattern: string = 'none';
-  private currentPatternGap: number = 28;
-  private currentPatternSize: number = 1.2;
-  private currentPatternColor: string = '#968c82';
-  private currentPatternOpacity: number = 0.35;
+  currentPattern: string = 'none';
+  currentPatternGap: number = 28;
+  currentPatternSize: number = 1.2;
+  currentPatternColor: string = '#968c82';
+  currentPatternOpacity: number = 0.35;
 
   async onload() {
+    this.isUnloaded = false;
     await this.loadSettings();
 
     this.registerView(VIEW_TYPE, (leaf: WorkspaceLeaf) => {
@@ -91,10 +107,15 @@ export default class FleurPdfTintPlugin extends Plugin {
       void this.activateSidebar();
     });
 
-    this.statusBarItem = this.addStatusBarItem();
+    this.applySystemStatusBar();
     this.updateStatusBar();
 
     this.addSettingTab(new PDFBackgroundTintSettingTab(this.app, this));
+
+    // Mobile layout settles after onLayoutReady; re-apply to sync the status bar offset.
+    this.app.workspace.onLayoutReady(() => {
+      if (!this.isUnloaded) this.applySystemStatusBar();
+    });
 
     window.setTimeout(() => {
       if (this.settings.enabled) this.applyTint();
@@ -102,7 +123,9 @@ export default class FleurPdfTintPlugin extends Plugin {
   }
 
   onunload() {
+    this.isUnloaded = true;
     this.removeTint();
+    this.restoreSystemStatusBar();
   }
 
   async loadSettings() {
@@ -112,6 +135,7 @@ export default class FleurPdfTintPlugin extends Plugin {
 
   async saveSettings() {
     await this.saveData(this.settings);
+    this.applySystemStatusBar();
     this.updateStatusBar();
     this.refreshSidebarView();
   }
@@ -120,8 +144,8 @@ export default class FleurPdfTintPlugin extends Plugin {
     const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE);
     for (const leaf of leaves) {
       const view = leaf.view as PDFBackgroundTintView;
-      if (typeof view.render === 'function') {
-        view.render();
+      if (typeof view.refresh === 'function') {
+        view.refresh();
       }
     }
   }
@@ -151,8 +175,94 @@ export default class FleurPdfTintPlugin extends Plugin {
     }
   }
 
+  /** Toggle Obsidian's main-window .status-bar via body classes (desktop and mobile). */
+  applySystemStatusBar() {
+    if (typeof document === 'undefined' || this.isUnloaded) return;
+    const mode = this.settings.systemStatusBar || 'default';
+    document.body.toggleClass(HIDE_SYSTEM_STATUS_BAR_CLASS, mode === 'hide');
+    document.body.toggleClass(SHOW_SYSTEM_STATUS_BAR_CLASS, mode === 'show');
+
+    if (mode === 'show' && Platform.isMobile) {
+      // Obsidian hides the status bar by default on mobile; when forced visible, leave room for the mobile navbar/toolbar.
+      this.app.workspace.onLayoutReady(() => {
+        if (!this.isUnloaded && this.settings.systemStatusBar === 'show') this.startMobileStatusBarSync();
+      });
+    } else {
+      this.stopMobileStatusBarSync();
+    }
+  }
+
+  /** Give control of the system status bar back when the plugin unloads. */
+  private restoreSystemStatusBar() {
+    if (typeof document === 'undefined') return;
+    this.stopMobileStatusBarSync();
+    document.body.removeClass(HIDE_SYSTEM_STATUS_BAR_CLASS, SHOW_SYSTEM_STATUS_BAR_CLASS);
+  }
+
+  private startMobileStatusBarSync() {
+    this.syncMobileNavHeight();
+    if (this.statusBarObserver) return;
+    const appContainer = document.getElementsByClassName('app-container')[0];
+    if (!appContainer) return;
+
+    const scheduleSync = () => {
+      if (this.statusBarObserveTimer !== null) window.clearTimeout(this.statusBarObserveTimer);
+      this.statusBarObserveTimer = window.setTimeout(() => {
+        this.statusBarObserveTimer = null;
+        this.syncMobileNavHeight();
+      }, 300);
+    };
+
+    // Mobile navbar/toolbar elements are rebuilt on layout changes; re-sync the status bar's bottom offset.
+    this.statusBarObserver = new MutationObserver(mutations => {
+      for (const mutation of mutations) {
+        if (mutation.type !== 'childList' || mutation.addedNodes.length === 0) continue;
+        for (const node of Array.from(mutation.addedNodes)) {
+          if (!(node instanceof HTMLElement)) continue;
+          const cls = node.className;
+          if (typeof cls === 'string' && (cls.includes('mobile-navbar') || cls.includes('mobile-toolbar'))) {
+            scheduleSync();
+            break;
+          }
+        }
+      }
+    });
+    this.statusBarObserver.observe(appContainer, {
+      attributes: false,
+      childList: true,
+      characterData: false,
+      subtree: false,
+    });
+  }
+
+  private syncMobileNavHeight() {
+    const nav = document.querySelector<HTMLElement>('.mobile-navbar, .mobile-toolbar');
+    const height = nav ? window.getComputedStyle(nav).getPropertyValue('height').trim() : '';
+    if (height && height !== '0px') {
+      document.body.setCssProps({ [MOBILE_NAV_HEIGHT_VAR]: height });
+    }
+  }
+
+  private stopMobileStatusBarSync() {
+    this.statusBarObserver?.disconnect();
+    this.statusBarObserver = null;
+    if (this.statusBarObserveTimer !== null) {
+      window.clearTimeout(this.statusBarObserveTimer);
+      this.statusBarObserveTimer = null;
+    }
+    if (typeof document !== 'undefined') {
+      document.body.style.removeProperty(MOBILE_NAV_HEIGHT_VAR);
+    }
+  }
+
+  /** The "PDF Tint: …" badge is hidden by default (showStatus=false); toggling in settings adds/removes it without reloading. */
   updateStatusBar() {
-    if (!this.statusBarItem) return;
+    if (!this.settings.showStatus || this.settings.systemStatusBar === 'hide') {
+      this.statusBarItem?.remove();
+      this.statusBarItem = null;
+      return;
+    }
+    if (!this.statusBarItem) this.statusBarItem = this.addStatusBarItem();
     if (!this.settings.enabled) {
       this.statusBarItem.setText('PDF Tint: off');
       return;
@@ -411,10 +521,10 @@ class PDFBackgroundTintView extends ItemView {
     });
     settingsBtn.setText('⚙');
     settingsBtn.addEventListener('click', () => {
-      // Use type assertion to avoid unsafe-call warnings (Obsidian types setting as any)
-      const setting = this.app.setting as { open: () => void; openTabById: (id: string) => void };
-      setting.open();
-      setting.openTabById('fleurpdf-tint');
+      // `app.setting` is an internal Obsidian API; guard so a missing/changed API cannot throw.
+      const setting = (this.app as unknown as { setting?: { open?: () => void; openTabById?: (id: string) => void } }).setting;
+      setting?.open?.();
+      setting?.openTabById?.('fleurpdf-tint');
     });
 
     // === Built-in Presets (read-only) ===
@@ -653,6 +763,31 @@ class PDFBackgroundTintSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
           if (value) this.plugin.applyTint();
           else this.plugin.removeTint();
+        }));
+
+    new Setting(containerEl).setName('Status bar').setHeading();
+
+    new Setting(containerEl)
+      .setName('System status bar')
+      .setDesc('Choose whether Obsidian\'s status bar is shown on the main window (applies to desktop and mobile; default follows the app)')
+      .addDropdown(dropdown => dropdown
+        .addOption('default', 'Default (follow app)')
+        .addOption('show', 'Show')
+        .addOption('hide', 'Hide')
+        .setValue(this.plugin.settings.systemStatusBar || 'default')
+        .onChange(async (value) => {
+          this.plugin.settings.systemStatusBar = value as SystemStatusBarMode;
+          await this.plugin.saveSettings();
+        }));
+
+    new Setting(containerEl)
+      .setName('Show status bar item')
+      .setDesc('Show the "PDF Tint: …" badge in the status bar (hidden by default; also removed when the system status bar is hidden)')
+      .addToggle(toggle => toggle
+        .setValue(this.plugin.settings.showStatus)
+        .onChange(async (value) => {
+          this.plugin.settings.showStatus = value;
+          await this.plugin.saveSettings();
         }));
 
     new Setting(containerEl).setName('Custom Templates').setHeading();

@@ -25,15 +25,13 @@ One click to switch between carefully curated colors:
 | Ink Gray | `#E8E8E0` | Minimal, professional |
 | Dark | `#2C2C2C` | Night reading |
 
-### 8 Pattern Overlays
-Add texture to your PDF pages with 8 pattern types:
+### 5 Pattern Overlays
+Add texture to your PDF pages with 5 pattern types:
 
 - **Dot** — subtle dot grid
 - **Grid** — graph paper style
 - **Line** — ruled notebook lines
 - **Diagonal** — slanted lines
-- **Cross** — diagonal crosshatch
-- **Zigzag** — chevron texture
 - **Stripe** — vertical bands
 
 Each pattern has adjustable **spacing**, **size**, **color**, and **opacity**.
@@ -49,9 +47,17 @@ Create and manage your own templates:
 ### Sidebar Quick Switch
 Open the sidebar to switch between presets and custom templates in one click. Includes a **Reset** button (returns to None) and a **Settings** shortcut.
 
+### Status Bar Control
+In Settings → FleurPDF tint, choose how Obsidian's main-window status bar behaves:
+
+- **Default (follow app)** — desktop shows it, mobile follows Obsidian's native hidden state
+- **Show** — force it visible on desktop and mobile (leaves room for the mobile navbar/toolbar)
+- **Hide** — hide it completely on desktop and mobile, even if other plugins style the status bar
+
+The optional **Show status bar item** toggle adds a "PDF Tint: …" badge to the status bar (hidden by default).
+
 ### Smart Performance
 - CSS variables for real-time slider updates — no DOM thrashing
-- `mix-blend-mode` temporarily disabled during drag for smooth GPU rendering
 - Only applies to active PDF viewer, zero overhead on notes
 
 ## How It Works
@@ -98,6 +104,7 @@ For dark backgrounds, it automatically switches to `mix-blend-mode: screen` for 
 - **No external APIs** — no accounts, no tracking
 - **Local only** — all settings stored in Obsidian's plugin data API
 - **No eval or dynamic code execution**
+- **No extra permissions** — status bar visibility only toggles local CSS classes and DOM styles
 
 ## Technical Details
 
